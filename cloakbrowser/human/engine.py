@@ -35,6 +35,7 @@ from . import fields
 from .config import HumanConfig, merge_config, rand, rand_int_range, rand_log, rand_range
 from .keyboard import NEARBY_KEYS, SHIFT_SYMBOLS, _SHIFT_SYMBOL_CODES, _SHIFT_SYMBOL_KEYCODES, key_gap, key_hold, physical_key
 from .mouse import click_target, plan_move
+from .touch import dispatch_touch, make_touch_point, plan_swipe, tap_jitter
 from .world import HELPERS, BoundedCalls, StaleElement, Worlds, bounded, intersect
 
 _ENTER_FRAME_SPLIT = re.compile(r"\s*>>\s*internal:control=enter-frame\s*>>\s*")
@@ -288,6 +289,7 @@ class Human:
         self.mouse = BoundedCalls(page.mouse)
         self.keyboard = BoundedCalls(page.keyboard)
         self._platform: Optional[str] = None
+        self._is_touch: Optional[bool] = None
         self._handle_ids: Dict[str, Tuple[Any, int, int]] = {}
 
     # -- configuration ------------------------------------------------------
@@ -315,6 +317,20 @@ class Human:
     async def is_mac(self) -> bool:
         return (await self.platform()).lower().startswith("mac")
 
+    async def is_touch(self, cfg: Optional[HumanConfig] = None) -> bool:
+        """Whether input should use CDP touch events instead of mouse events."""
+        mode = (cfg or self.cfg).input_mode
+        if mode == "touch":
+            return True
+        if mode == "mouse":
+            return False
+        if self._is_touch is None:
+            try:
+                self._is_touch = bool(await self.worlds.call(self.page.main_frame, "isTouch"))
+            except Error:
+                self._is_touch = False
+        return self._is_touch
+
     async def select_all_key(self) -> str:
         return "Meta+a" if await self.is_mac() else "Control+a"
 
@@ -326,6 +342,8 @@ class Human:
     # -- cursor -------------------------------------------------------------
 
     async def ensure_cursor(self, cfg: Optional[HumanConfig] = None) -> None:
+        if await self.is_touch(cfg):
+            return
         if not self.cursor.initialized:
             cfg = cfg or self.cfg
             self.cursor.x = round(rand(*cfg.initial_cursor_x))
@@ -350,6 +368,9 @@ class Human:
 
     async def idle(self, cfg: HumanConfig) -> None:
         if not cfg.idle_between_actions:
+            return
+        if await self.is_touch(cfg):
+            await sleep_ms(rand(*cfg.idle_between_duration) * 1000)
             return
         await self.ensure_cursor(cfg)
         end = time.monotonic() + rand(*cfg.idle_between_duration)
@@ -536,9 +557,12 @@ class Human:
     # -- scrolling ----------------------------------------------------------
 
     async def scroll_into_view(self, r: Resolved, cfg: HumanConfig, deadline: _Deadline) -> Dict[str, Any]:
-        """Wheel-scroll until the element sits inside its visible clip (and, for
+        """Scroll until the element sits inside its visible clip (and, for
         the main document, inside ``scroll_target_zone`` when the page can
-        still scroll that way). Returns the final box."""
+        still scroll that way). Uses wheel notches on mouse personas and finger
+        swipes on touch personas. Returns the final box."""
+        if await self.is_touch(cfg):
+            return await self._touch_scroll_into_view(r, cfg, deadline)
         box = await self.element_box(r)
         vp = await self.worlds.viewport()
         stalled = rounds = 0
@@ -683,6 +707,142 @@ class Human:
             else:
                 await sleep_ms(rand_range(cfg.scroll_pause_fast))
 
+    async def _touch_scroll_into_view(self, r: Resolved, cfg: HumanConfig, deadline: _Deadline) -> Dict[str, Any]:
+        """Swipe-scroll until the element sits inside its visible clip."""
+        box = await self.element_box(r)
+        vp = await self.worlds.viewport()
+        stalled = rounds = 0
+        overshot = False
+        while stalled < 2 and rounds < 40 and not deadline.expired():
+            dx, dy = await self._needed_scroll(r, box, vp, cfg)
+            if abs(dx) < 1 and abs(dy) < 1:
+                break
+            rounds += 1
+            area = box["clip"] if box["clip"]["width"] > 4 and box["clip"]["height"] > 4 else \
+                {"x": 0.0, "y": 0.0, "width": float(vp["width"]), "height": float(vp["height"])}
+            before = (box["x"], box["y"])
+            if abs(dy) >= 1:
+                # Swiping finger UP scrolls content DOWN (dy > 0).
+                max_span = max(40.0, area["height"] * rand(0.45, 0.70))
+                step = min(abs(dy), max_span)
+                sign = 1.0 if dy > 0 else -1.0
+                cx = area["x"] + area["width"] * rand(0.35, 0.65)
+                margin = min(30.0, area["height"] * 0.12)
+                if sign > 0:
+                    sy = min(area["y"] + area["height"] - margin, area["y"] + area["height"] * rand(0.65, 0.85))
+                    ey = max(area["y"] + margin, sy - step)
+                else:
+                    sy = max(area["y"] + margin, area["y"] + area["height"] * rand(0.15, 0.35))
+                    ey = min(area["y"] + area["height"] - margin, sy + step)
+                await self.touch_swipe(cx, sy, cx + rand(-12, 12), ey, cfg)
+                if not overshot and abs(dy) <= max_span and random.random() < cfg.touch_scroll_overshoot_chance and not deadline.expired():
+                    overshot = True
+                    over = min(rand_range(cfg.touch_scroll_overshoot_px), max_span * 0.5)
+                    await sleep_ms(min(rand_range(cfg.touch_scroll_pause), deadline.remaining()))
+                    # Small corrective swipe back
+                    ry = area["y"] + area["height"] * rand(0.40, 0.60)
+                    await self.touch_swipe(cx, ry, cx + rand(-8, 8), ry + over * sign, cfg)
+            if abs(dx) >= 1 and not deadline.expired():
+                max_span = max(40.0, area["width"] * rand(0.45, 0.70))
+                step = min(abs(dx), max_span)
+                sign = 1.0 if dx > 0 else -1.0
+                cy = area["y"] + area["height"] * rand(0.35, 0.65)
+                margin = min(20.0, area["width"] * 0.12)
+                if sign > 0:
+                    sx = min(area["x"] + area["width"] - margin, area["x"] + area["width"] * rand(0.65, 0.85))
+                    ex = max(area["x"] + margin, sx - step)
+                else:
+                    sx = max(area["x"] + margin, area["x"] + area["width"] * rand(0.15, 0.35))
+                    ex = min(area["x"] + area["width"] - margin, sx + step)
+                await self.touch_swipe(sx, cy, ex, cy + rand(-10, 10), cfg)
+            await sleep_ms(min(rand_range(cfg.touch_scroll_pause), deadline.remaining()))
+            box = await self.element_box(r)
+            moved = abs(box["x"] - before[0]) + abs(box["y"] - before[1])
+            stalled = stalled + 1 if moved < 1 else 0
+        return box
+
+    async def touch_swipe(self, sx: float, sy: float, ex: float, ey: float,
+                          cfg: Optional[HumanConfig] = None, duration: Optional[float] = None) -> None:
+        """Perform a human-like finger swipe from ``(sx, sy)`` to ``(ex, ey)``."""
+        cfg = cfg or self.cfg
+        session = await self.worlds.session()
+        rx = round(rand_range(cfg.touch_radius_x), 1)
+        ry = round(rand_range(cfg.touch_radius_y), 1)
+        force = round(rand_range(cfg.touch_force), 2)
+        start_pt = make_touch_point(sx, sy, cfg, radius_x=rx, radius_y=ry, force=force)
+        await dispatch_touch(session, "touchStart", [start_pt])
+        try:
+            clock = time.monotonic()
+            for px, py, dt in plan_swipe(sx, sy, ex, ey, cfg, duration=duration):
+                clock += dt / 1000.0
+                await sleep_ms((clock - time.monotonic()) * 1000.0)
+                pt = make_touch_point(
+                    px, py, cfg,
+                    radius_x=round(max(4.0, rx + rand(-0.6, 0.6)), 1),
+                    radius_y=round(max(4.0, ry + rand(-0.6, 0.6)), 1),
+                    force=round(min(1.0, max(0.1, force + rand(-0.05, 0.05))), 2),
+                )
+                await dispatch_touch(session, "touchMove", [pt])
+            await sleep_ms(rand_range(cfg.touch_swipe_settle_delay))
+        finally:
+            await dispatch_touch(session, "touchEnd", [])
+
+    async def touch_tap(self, x: float, y: float, cfg: Optional[HumanConfig] = None,
+                        is_input: bool = False, click_count: int = 1,
+                        delay: Optional[float] = None) -> None:
+        """Tap at viewport coordinates ``(x, y)`` via CDP touch events."""
+        await self.press_touch(x, y, cfg or self.cfg, is_input, click_count=click_count, delay=delay)
+
+    async def touch_long_press(self, x: float, y: float, duration: Optional[float] = None,
+                               cfg: Optional[HumanConfig] = None) -> None:
+        """Press and hold a finger at ``(x, y)``."""
+        c = cfg or self.cfg
+        hold = duration if duration is not None else rand_range(c.touch_long_press_duration)
+        await self.press_touch(x, y, c, False, click_count=1, delay=hold)
+
+    async def press_touch(self, x: float, y: float, cfg: HumanConfig, is_input: bool,
+                          click_count: int = 1, delay: Optional[float] = None,
+                          modifiers: Optional[Sequence[str]] = None) -> None:
+        """Send one or more realistic finger taps at ``(x, y)`` via CDP."""
+        mods = [await self._modifier(m) for m in (modifiers or [])]
+        await sleep_ms(rand_range(cfg.touch_tap_aim_delay_input if is_input else cfg.touch_tap_aim_delay_button))
+        session = await self.worlds.session()
+        held: List[str] = []
+        try:
+            for m in mods:
+                held.append(m)
+                await self.keyboard.down(m)
+            count = max(1, int(click_count))
+            for n in range(1, count + 1):
+                tx, ty = (x, y) if n == 1 else tap_jitter(x, y, cfg)
+                rx = round(rand_range(cfg.touch_radius_x), 1)
+                ry = round(rand_range(cfg.touch_radius_y), 1)
+                force = round(rand_range(cfg.touch_force), 2)
+                hold = delay if delay is not None else rand_range(
+                    cfg.touch_tap_hold_input if is_input else cfg.touch_tap_hold_button
+                )
+                try:
+                    await dispatch_touch(session, "touchStart", [
+                        make_touch_point(tx, ty, cfg, radius_x=rx, radius_y=ry, force=force)
+                    ])
+                    # Subtle finger micro-drift during hold (especially on longer presses).
+                    if hold >= 120 or random.random() < 0.35:
+                        await sleep_ms(hold * rand(0.35, 0.65))
+                        jx, jy = tap_jitter(tx, ty, cfg)
+                        await dispatch_touch(session, "touchMove", [
+                            make_touch_point(jx, jy, cfg, radius_x=rx, radius_y=ry, force=force)
+                        ])
+                        await sleep_ms(hold * rand(0.30, 0.55))
+                    else:
+                        await sleep_ms(hold)
+                finally:
+                    await dispatch_touch(session, "touchEnd", [])
+                if n < count:
+                    await sleep_ms(rand_range(cfg.touch_double_tap_gap))
+        finally:
+            for m in reversed(held):
+                await self.keyboard.up(m)
+
     # -- pointer ------------------------------------------------------------
 
     async def _point(self, box: Dict[str, Any], position: Optional[dict], is_input: bool,
@@ -770,26 +930,29 @@ class Human:
                 await self._hit(r, x, y)
             if trial:
                 return r
-            keys = [await self._modifier(m) for m in (hold or [])]
-            held: List[str] = []
-            try:
-                for k in keys:
-                    held.append(k)
-                    await self.keyboard.down(k)
-                await self.move_to(x, y, cfg)
-            finally:
-                for k in reversed(held):
-                    await self.keyboard.up(k)
+            touch = await self.is_touch(cfg)
+            if not touch:
+                keys = [await self._modifier(m) for m in (hold or [])]
+                held: List[str] = []
+                try:
+                    for k in keys:
+                        held.append(k)
+                        await self.keyboard.down(k)
+                    await self.move_to(x, y, cfg)
+                finally:
+                    for k in reversed(held):
+                        await self.keyboard.up(k)
             # The page may replace or remove the target while the cursor
             # travels; never press on whatever is under it now (even with
             # force). Locators re-resolve and run the whole move again.
             if not await self.worlds.call(r.frame, "connected", r.id):
                 raise StaleElement()
+            ax, ay = (x, y) if touch else (self.cursor.x, self.cursor.y)
             if not force:
-                await self._hit(r, self.cursor.x, self.cursor.y)
+                await self._hit(r, ax, ay)
             done["is_input"] = is_input
             if action is not None:
-                await action(r, self.cursor.x, self.cursor.y, cfg)
+                await action(r, ax, ay, cfg)
             return r
 
         return await self.retry(api, target, deadline, attempt)
@@ -826,8 +989,12 @@ class Human:
         async def act(r: Resolved, x: float, y: float, cfg: HumanConfig) -> None:
             info = await self.worlds.call(r.frame, "info", r.id)
             is_input = info["tag"] in ("input", "textarea") or info["editable"]
-            await self.press_mouse(cfg, is_input, opts.get("button") or "left", count,
-                                   opts.get("delay"), opts.get("modifiers"))
+            if await self.is_touch(cfg):
+                await self.press_touch(x, y, cfg, is_input, count,
+                                       opts.get("delay"), opts.get("modifiers"))
+            else:
+                await self.press_mouse(cfg, is_input, opts.get("button") or "left", count,
+                                       opts.get("delay"), opts.get("modifiers"))
 
         await self.pointer_action(api, target, opts, CLICK_STATES, action=act)
 
@@ -1218,16 +1385,38 @@ class Human:
             box = await self.scroll_into_view(r, cfg, deadline)
             x, y = await self._point(box, None, False, cfg)
             await self._hit(r, x, y)
-            await self.move_to(x, y, cfg)
-            await self._hit(r, self.cursor.x, self.cursor.y)
-            await self.press_mouse(cfg, False, "left", 1, None, modifiers)
+            if await self.is_touch(cfg):
+                await self.press_touch(x, y, cfg, False, 1, None, modifiers)
+            else:
+                await self.move_to(x, y, cfg)
+                await self._hit(r, self.cursor.x, self.cursor.y)
+                await self.press_mouse(cfg, False, "left", 1, None, modifiers)
 
         await self.retry(api, label, deadline, attempt)
 
     async def drag(self, source: Target, dest: Target, opts: dict, api: str = "drag_and_drop") -> None:
-        sub = {"_deadline": self.deadline(source, opts), "force": opts.get("force"), "human_config": opts.get("human_config"),
+        cfg = self.call_cfg(opts.get("human_config"))
+        deadline = self.deadline(source, opts)
+        sub = {"_deadline": deadline, "force": opts.get("force"), "human_config": opts.get("human_config"),
                "position": opts.get("source_position"), "trial": opts.get("trial")}
-        await self.idle(self.call_cfg(opts.get("human_config")))
+        await self.idle(cfg)
+        if await self.is_touch(cfg):
+            src_pt: Dict[str, float] = {}
+            dst_pt: Dict[str, float] = {}
+            async def cap_src(r: Resolved, x: float, y: float, c: HumanConfig) -> None:
+                src_pt["x"], src_pt["y"] = x, y
+            async def cap_dst(r: Resolved, x: float, y: float, c: HumanConfig) -> None:
+                dst_pt["x"], dst_pt["y"] = x, y
+            await self.pointer_action(api, source, sub, HOVER_STATES, is_input_hint=False, action=cap_src)
+            if opts.get("trial"):
+                await self.pointer_action(api, dest, {**sub, "position": opts.get("target_position"), "_nested": True},
+                                          HOVER_STATES, is_input_hint=False)
+                return
+            await self.pointer_action(api, dest, {**sub, "position": opts.get("target_position"), "force": True, "_nested": True},
+                                      HOVER_STATES, is_input_hint=False, action=cap_dst)
+            await sleep_ms(rand(80, 160))
+            await self.touch_swipe(src_pt["x"], src_pt["y"], dst_pt["x"], dst_pt["y"], cfg)
+            return
         await self.hover(source, sub, api=api)
         if opts.get("trial"):
             await self.hover(dest, {**sub, "position": opts.get("target_position"), "_nested": True}, api=api)

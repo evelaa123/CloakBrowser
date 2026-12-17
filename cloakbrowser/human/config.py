@@ -21,9 +21,29 @@ from typing import Literal, Tuple, TypedDict
 
 Range = Tuple[float, float]
 HumanPreset = Literal["default", "careful"]
+InputMode = Literal["auto", "mouse", "touch"]
 
 
 class HumanConfigOverrides(TypedDict, total=False):
+    input_mode: InputMode
+    touch_radius_x: Range
+    touch_radius_y: Range
+    touch_force: Range
+    touch_tap_hold_input: Range
+    touch_tap_hold_button: Range
+    touch_tap_aim_delay_input: Range
+    touch_tap_aim_delay_button: Range
+    touch_tap_jitter_px: float
+    touch_double_tap_gap: Range
+    touch_long_press_duration: Range
+    touch_swipe_duration_base: float
+    touch_swipe_duration_per_bit: float
+    touch_swipe_spread: float
+    touch_swipe_wobble_max: float
+    touch_swipe_settle_delay: Range
+    touch_scroll_pause: Range
+    touch_scroll_overshoot_chance: float
+    touch_scroll_overshoot_px: Range
     typing_delay: float
     typing_delay_spread: float
     typing_pause_chance: float
@@ -152,6 +172,29 @@ class HumanConfig:
     # Idle micro-movements between actions (opt-in, adds latency)
     idle_between_actions: bool = False
     idle_between_duration: Range = (0.3, 0.8)
+
+    # Touch (mobile / Android personas). "auto" enables touch when the persona
+    # reports pointer: coarse and maxTouchPoints > 0; "mouse" or "touch" forces
+    # the input mode.
+    input_mode: InputMode = "auto"
+    touch_radius_x: Range = (10.0, 16.0)
+    touch_radius_y: Range = (10.0, 16.0)
+    touch_force: Range = (0.45, 0.85)
+    touch_tap_hold_input: Range = (45, 110)
+    touch_tap_hold_button: Range = (55, 130)
+    touch_tap_aim_delay_input: Range = (70, 160)
+    touch_tap_aim_delay_button: Range = (90, 220)
+    touch_tap_jitter_px: float = 1.5
+    touch_double_tap_gap: Range = (80, 180)
+    touch_long_press_duration: Range = (550, 850)
+    touch_swipe_duration_base: float = 180
+    touch_swipe_duration_per_bit: float = 55
+    touch_swipe_spread: float = 0.25
+    touch_swipe_wobble_max: float = 3.0
+    touch_swipe_settle_delay: Range = (30, 80)
+    touch_scroll_pause: Range = (140, 350)
+    touch_scroll_overshoot_chance: float = 0.12
+    touch_scroll_overshoot_px: Range = (30, 90)
 
 
 # ---------------------------------------------------------------------------

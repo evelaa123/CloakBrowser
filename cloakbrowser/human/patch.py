@@ -430,8 +430,10 @@ def patch_page(page: Any, cfg: HumanConfig, cursor: Optional[CursorState] = None
     """Humanize a sync Playwright page."""
     cursor = cursor if cursor is not None else CursorState()
     _attach(page, cfg, cursor, "sync")
-    if not cursor.initialized:
-        # Start near the address bar instead of (0, 0).
+    if cfg.input_mode == "mouse" and not cursor.initialized:
+        # Start near the address bar instead of (0, 0). In "auto" / "touch"
+        # modes cursor placement is deferred to ensure_cursor() so touch
+        # personas never receive a stray mousemove on page creation.
         cursor.x = rand(*cfg.initial_cursor_x)
         cursor.y = rand(*cfg.initial_cursor_y)
         try:
