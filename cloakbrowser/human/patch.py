@@ -430,10 +430,21 @@ def patch_page(page: Any, cfg: HumanConfig, cursor: Optional[CursorState] = None
     """Humanize a sync Playwright page."""
     cursor = cursor if cursor is not None else CursorState()
     _attach(page, cfg, cursor, "sync")
-    if cfg.input_mode == "mouse" and not cursor.initialized:
-        # Start near the address bar instead of (0, 0). In "auto" / "touch"
-        # modes cursor placement is deferred to ensure_cursor() so touch
-        # personas never receive a stray mousemove on page creation.
+    if cfg.input_mode == "auto" and not cursor.initialized:
+        # Decide the persona once, here, so a desktop persona keeps the
+        # eager cursor placement below while a touch persona never gets a
+        # stray mousemove on page creation. Unknown -> placement stays lazy.
+        try:
+            touch = bool(page._stealth_world.evaluate(
+                "navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches"))
+            page._impl_obj._cloak_human._is_touch = touch
+        except Exception:
+            touch = None
+        place = touch is False
+    else:
+        place = cfg.input_mode == "mouse"
+    if place and not cursor.initialized:
+        # Start near the address bar instead of (0, 0).
         cursor.x = rand(*cfg.initial_cursor_x)
         cursor.y = rand(*cfg.initial_cursor_y)
         try:
