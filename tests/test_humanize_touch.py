@@ -63,6 +63,7 @@ class TestTouchUnit:
     not os.environ.get("CLOAKBROWSER_ANDROID_TEST"),
     reason="Set CLOAKBROWSER_ANDROID_TEST=1 on Linux x64 with license key to run live Android persona tests",
 )
+@pytest.mark.real_browser
 class TestAndroidPersonaTouch:
     def test_tap_scroll_and_fill_on_android_persona(self, tmp_path):
         from cloakbrowser import launch_persistent_context

@@ -121,7 +121,7 @@ def main() -> int:
         browser_version="159.0.8154.58.100",
         args=["--fingerprint-platform=android", "--fingerprint=12493", "--window-size=384,832"],
         record_video_dir=str(video_dir),
-        record_video_size={"width": 502, "height": 746},  # match the real window (502x747) so the video has no letterbox
+        record_video_size={"width": 386, "height": 746},  # match the real window (386x747 on build .100 of 2026-12-20) so the video has no letterbox
     )
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
     try:
