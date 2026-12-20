@@ -825,6 +825,7 @@ class Human:
                     await dispatch_touch(session, "touchStart", [
                         make_touch_point(tx, ty, cfg, radius_x=rx, radius_y=ry, force=force)
                     ])
+                    t_touch_down = time.perf_counter()
                     # Subtle finger micro-drift during hold (especially on longer presses).
                     if hold >= 120 or random.random() < 0.35:
                         await sleep_ms(hold * rand(0.35, 0.65))
@@ -832,7 +833,7 @@ class Human:
                         await dispatch_touch(session, "touchMove", [
                             make_touch_point(jx, jy, cfg, radius_x=rx, radius_y=ry, force=force)
                         ])
-                        await sleep_ms(hold * rand(0.30, 0.55))
+                        await sleep_ms(max(0.0, hold - (time.perf_counter() - t_touch_down) * 1000.0))
                     else:
                         await sleep_ms(hold)
                 finally:

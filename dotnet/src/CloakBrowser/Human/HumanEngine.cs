@@ -979,6 +979,7 @@ internal sealed partial class HumanEngine
                 {
                     await HumanTouch.DispatchTouchAsync(session, "touchStart",
                         new[] { HumanTouch.MakeTouchPoint(tx, ty, cfg, 1, rx, ry, force) }).ConfigureAwait(false);
+                    var tTouchDown = System.Diagnostics.Stopwatch.GetTimestamp();
                     // Subtle finger micro-drift during hold (especially on longer presses).
                     if (hold >= 120 || HumanRandom.NextDouble() < 0.35)
                     {
@@ -986,7 +987,7 @@ internal sealed partial class HumanEngine
                         var (jx, jy) = HumanTouch.TapJitter(tx, ty, cfg);
                         await HumanTouch.DispatchTouchAsync(session, "touchMove",
                             new[] { HumanTouch.MakeTouchPoint(jx, jy, cfg, 1, rx, ry, force) }).ConfigureAwait(false);
-                        await Sleep(hold * R(0.30, 0.55)).ConfigureAwait(false);
+                        await Sleep(Math.Max(0.0, hold - System.Diagnostics.Stopwatch.GetElapsedTime(tTouchDown).TotalMilliseconds)).ConfigureAwait(false);
                     }
                     else
                     {

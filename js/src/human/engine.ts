@@ -701,12 +701,13 @@ export class Human {
         const hold = delay ?? randRange(isInput ? cfg.touch_tap_hold_input : cfg.touch_tap_hold_button);
         try {
           await dispatchTouch(session, 'touchStart', [makeTouchPoint(tx, ty, cfg, 1, { radiusX: rx, radiusY: ry, force })]);
+          const tTouchDown = performance.now();
           // Subtle finger micro-drift during hold (especially on longer presses).
           if (hold >= 120 || Math.random() < 0.35) {
             await sleepMs(hold * rand(0.35, 0.65));
             const [jx, jy] = tapJitter(tx, ty, cfg);
             await dispatchTouch(session, 'touchMove', [makeTouchPoint(jx, jy, cfg, 1, { radiusX: rx, radiusY: ry, force })]);
-            await sleepMs(hold * rand(0.30, 0.55));
+            await sleepMs(Math.max(0, hold - (performance.now() - tTouchDown)));
           } else {
             await sleepMs(hold);
           }
