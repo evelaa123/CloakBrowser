@@ -307,8 +307,8 @@ internal sealed partial class HumanEngine
     public async Task<bool> IsTouchAsync(HumanConfig? cfg = null)
     {
         var mode = (cfg ?? Config).InputMode;
-        if (string.Equals(mode, "touch", StringComparison.OrdinalIgnoreCase)) return true;
-        if (string.Equals(mode, "mouse", StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.Equals(mode, "touch", StringComparison.Ordinal)) return true;
+        if (string.Equals(mode, "mouse", StringComparison.Ordinal)) return false;
         if (_isTouch == null)
         {
             try { _isTouch = (await World.CallAsync(_page.MainFrame, "isTouch").ConfigureAwait(false)) is { ValueKind: JsonValueKind.True }; }
