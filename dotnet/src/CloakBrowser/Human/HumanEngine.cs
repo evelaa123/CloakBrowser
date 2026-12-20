@@ -74,6 +74,8 @@ internal sealed class ActOpts
     public (double X, double Y)? SourcePosition { get; set; }
     public (double X, double Y)? TargetPosition { get; set; }
     public IReadOnlyDictionary<string, object>? HumanConfig { get; set; }
+    public int? Steps { get; set; }
+    public ScrollMode? Scroll { get; set; }
     // internal
     public Deadline? Deadline { get; set; }
     public bool Nested { get; set; }
@@ -100,6 +102,8 @@ internal sealed class ActOpts
         a.Button = P("Button") as MouseButton?;
         a.ClickCount = P("ClickCount") as int?;
         a.Delay = P("Delay") as float?;
+        a.Steps = P("Steps") as int?;
+        a.Scroll = P("Scroll") as ScrollMode?;
         if (P("Modifiers") is IEnumerable<KeyboardModifier> mods) a.Modifiers = mods.Select(m => m.ToString()).ToList();
         if (P("Position") is Position pos) a.Position = (pos.X, pos.Y);
         if (P("SourcePosition") is SourcePosition sp) a.SourcePosition = (sp.X, sp.Y);
@@ -873,13 +877,17 @@ internal sealed partial class HumanEngine
         bool? isInputHint = null, PointerAct? action = null, IReadOnlyList<string>? hold = null)
     {
         var cfg = CallCfg(o.HumanConfig);
+        if (o.Steps is int nSteps && nSteps != 0)
+            cfg = cfg.With(new Dictionary<string, object> { ["mouse_min_steps"] = nSteps, ["mouse_max_steps"] = nSteps, ["mouse_overshoot_chance"] = 0.0 });
         var d = DeadlineFor(t, o);
         await EnsureCursorAsync(cfg).ConfigureAwait(false);
         if (!(o.Nested || o.Deadline != null)) await IdleAsync(cfg).ConfigureAwait(false);
         return await RetryAsync(api, t, d, async () =>
         {
             var r = await AttemptStatesAsync(t, states, o.Force).ConfigureAwait(false);
-            var box = await ScrollIntoViewAsync(r, cfg, d).ConfigureAwait(false);
+            var box = o.Scroll == ScrollMode.None
+                ? await ElementBoxAsync(r).ConfigureAwait(false)
+                : await ScrollIntoViewAsync(r, cfg, d).ConfigureAwait(false);
             bool isInput = isInputHint ?? await IsInputAsync(r).ConfigureAwait(false);
             var (x, y) = o.Aim != null ? AimPoint(box, o.Aim) : PointIn(box, o.Position, isInput, cfg);
             if (!o.Force) await HitAsync(r, x, y).ConfigureAwait(false);
