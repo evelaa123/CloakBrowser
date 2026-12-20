@@ -102,6 +102,29 @@ public sealed class HumanConfig
     public bool IdleBetweenActions { get; set; } = false;
     public Range IdleBetweenDuration { get; set; } = (0.3, 0.8);
 
+    // Touch (CDP Input.dispatchTouchEvent). Port of the Python touch layer (d514b39).
+    // InputMode: "auto" = touch when the persona is pointer:coarse with maxTouchPoints > 0,
+    // "mouse" / "touch" force one path. Kept a string so overrides by key work like in Python.
+    public string InputMode { get; set; } = "auto";
+    public Range TouchRadiusX { get; set; } = (10.0, 16.0);
+    public Range TouchRadiusY { get; set; } = (10.0, 16.0);
+    public Range TouchForce { get; set; } = (0.45, 0.85);
+    public Range TouchTapHoldInput { get; set; } = (45, 110);
+    public Range TouchTapHoldButton { get; set; } = (55, 130);
+    public Range TouchTapAimDelayInput { get; set; } = (70, 160);
+    public Range TouchTapAimDelayButton { get; set; } = (90, 220);
+    public double TouchTapJitterPx { get; set; } = 1.5;
+    public Range TouchDoubleTapGap { get; set; } = (80, 180);
+    public Range TouchLongPressDuration { get; set; } = (550, 850);
+    public double TouchSwipeDurationBase { get; set; } = 180;
+    public double TouchSwipeDurationPerBit { get; set; } = 55;
+    public double TouchSwipeSpread { get; set; } = 0.25;
+    public double TouchSwipeWobbleMax { get; set; } = 3.0;
+    public Range TouchSwipeSettleDelay { get; set; } = (30, 80);
+    public Range TouchScrollPause { get; set; } = (140, 350);
+    public double TouchScrollOvershootChance { get; set; } = 0.12;
+    public Range TouchScrollOvershootPx { get; set; } = (30, 90);
+
     /// <summary>Create a shallow copy of this config.</summary>
     public HumanConfig Clone() => (HumanConfig)MemberwiseClone();
 }

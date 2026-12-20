@@ -82,7 +82,7 @@ public static class HumanMouse
 
     /// <summary>Smooth 0->1 distance curve whose speed peaks at <paramref name="peak"/> of the
     /// time (a time-warped minimum-jerk profile: fast early, long slow tail).</summary>
-    private static Func<double, double> ProgressCurve(double peak)
+    internal static Func<double, double> ProgressCurve(double peak)
     {
         double k = Math.Log(0.5) / Math.Log(peak); // u = t**k puts the mid point at peak
         return t =>

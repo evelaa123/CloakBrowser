@@ -233,6 +233,7 @@ internal sealed partial class HumanEngine
     private readonly IPage _page;
     private readonly IRawInput _raw;
     private string? _platform;
+    private bool? _isTouch;
     private readonly Dictionary<string, (IFrame Frame, int Ctx, int Id)> _handleIds = new();
 
     public HumanEngine(IPage page, HumanConfig cfg, CursorPosition cursor, IRawInput? raw = null)
@@ -298,6 +299,20 @@ internal sealed partial class HumanEngine
     public async Task<bool> IsMacAsync() => (await PlatformAsync().ConfigureAwait(false)).StartsWith("mac", StringComparison.OrdinalIgnoreCase);
     public async Task<string> SelectAllKeyAsync() => await IsMacAsync().ConfigureAwait(false) ? "Meta+a" : "Control+a";
 
+    /// <summary>Whether input should use CDP touch events instead of mouse events.</summary>
+    public async Task<bool> IsTouchAsync(HumanConfig? cfg = null)
+    {
+        var mode = (cfg ?? Config).InputMode;
+        if (string.Equals(mode, "touch", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(mode, "mouse", StringComparison.OrdinalIgnoreCase)) return false;
+        if (_isTouch == null)
+        {
+            try { _isTouch = (await World.CallAsync(_page.MainFrame, "isTouch").ConfigureAwait(false)) is { ValueKind: JsonValueKind.True }; }
+            catch (Exception e) when (e is not PageStalledException) { _isTouch = false; }
+        }
+        return _isTouch.Value;
+    }
+
     private async Task<string> ModifierAsync(string key) =>
         key == "ControlOrMeta" ? (await IsMacAsync().ConfigureAwait(false) ? "Meta" : "Control") : key;
 
@@ -308,6 +323,7 @@ internal sealed partial class HumanEngine
 
     public async Task EnsureCursorAsync(HumanConfig? cfg = null)
     {
+        if (await IsTouchAsync(cfg).ConfigureAwait(false)) return;
         if (Cursor.Initialized) return;
         var c = cfg ?? Config;
         Cursor.X = Math.Round(RR(c.InitialCursorX));
@@ -338,6 +354,11 @@ internal sealed partial class HumanEngine
     public async Task IdleAsync(HumanConfig cfg)
     {
         if (!cfg.IdleBetweenActions) return;
+        if (await IsTouchAsync(cfg).ConfigureAwait(false))
+        {
+            await Sleep(R(cfg.IdleBetweenDuration.Min, cfg.IdleBetweenDuration.Max) * 1000).ConfigureAwait(false);
+            return;
+        }
         await EnsureCursorAsync(cfg).ConfigureAwait(false);
         long end = Environment.TickCount64 + (long)(R(cfg.IdleBetweenDuration.Min, cfg.IdleBetweenDuration.Max) * 1000);
         double x = Cursor.X, y = Cursor.Y;
@@ -560,6 +581,7 @@ internal sealed partial class HumanEngine
     /// main document, inside <c>ScrollTargetZone</c> when the page can still scroll that way).</summary>
     public async Task<Box> ScrollIntoViewAsync(Resolved r, HumanConfig cfg, Deadline d)
     {
+        if (await IsTouchAsync(cfg).ConfigureAwait(false)) return await TouchScrollIntoViewAsync(r, cfg, d).ConfigureAwait(false);
         var box = await ElementBoxAsync(r).ConfigureAwait(false);
         var (vw, vh) = await World.ViewportAsync().ConfigureAwait(false);
         int stalled = 0, rounds = 0;
@@ -604,6 +626,77 @@ internal sealed partial class HumanEngine
                 else await WheelBurstAsync(dx, 0, cfg, d).ConfigureAwait(false);
             }
             await Sleep(Math.Min(RR(cfg.ScrollSettleDelay), d.Remaining)).ConfigureAwait(false);
+            box = await ElementBoxAsync(r).ConfigureAwait(false);
+            stalled = Math.Abs(box.X - bx) + Math.Abs(box.Y - by) < 1 ? stalled + 1 : 0;
+        }
+        return box;
+    }
+
+    /// <summary>Swipe-scroll until the element sits inside its visible clip.</summary>
+    private async Task<Box> TouchScrollIntoViewAsync(Resolved r, HumanConfig cfg, Deadline d)
+    {
+        var box = await ElementBoxAsync(r).ConfigureAwait(false);
+        var (vw, vh) = await World.ViewportAsync().ConfigureAwait(false);
+        int stalled = 0, rounds = 0;
+        bool overshot = false;
+        while (stalled < 2 && rounds < 40 && !d.Expired)
+        {
+            var (dx, dy) = await NeededScrollAsync(r, box, vw, vh, cfg).ConfigureAwait(false);
+            if (Math.Abs(dx) < 1 && Math.Abs(dy) < 1) break;
+            rounds++;
+            var area = box.Clip.Width > 4 && box.Clip.Height > 4 ? box.Clip : new Rect(0, 0, vw, vh);
+            double bx = box.X, by = box.Y;
+            if (Math.Abs(dy) >= 1)
+            {
+                // Swiping the finger UP scrolls the content DOWN (dy > 0).
+                double maxSpan = Math.Max(40, area.Height * R(0.45, 0.70));
+                double step = Math.Min(Math.Abs(dy), maxSpan);
+                int sign = dy > 0 ? 1 : -1;
+                double cx = area.X + area.Width * R(0.35, 0.65);
+                double margin = Math.Min(30, area.Height * 0.12);
+                double sy, ey;
+                if (sign > 0)
+                {
+                    sy = Math.Min(area.Y + area.Height - margin, area.Y + area.Height * R(0.65, 0.85));
+                    ey = Math.Max(area.Y + margin, sy - step);
+                }
+                else
+                {
+                    sy = Math.Max(area.Y + margin, area.Y + area.Height * R(0.15, 0.35));
+                    ey = Math.Min(area.Y + area.Height - margin, sy + step);
+                }
+                await TouchSwipeAsync(cx, sy, cx + R(-12, 12), ey, cfg).ConfigureAwait(false);
+                if (!overshot && Math.Abs(dy) <= maxSpan && HumanRandom.NextDouble() < cfg.TouchScrollOvershootChance && !d.Expired)
+                {
+                    overshot = true;
+                    double over = Math.Min(RR(cfg.TouchScrollOvershootPx), maxSpan * 0.5);
+                    await Sleep(Math.Min(RR(cfg.TouchScrollPause), d.Remaining)).ConfigureAwait(false);
+                    // Small corrective swipe back.
+                    double ry = area.Y + area.Height * R(0.40, 0.60);
+                    await TouchSwipeAsync(cx, ry, cx + R(-8, 8), ry + over * sign, cfg).ConfigureAwait(false);
+                }
+            }
+            if (Math.Abs(dx) >= 1 && !d.Expired)
+            {
+                double maxSpan = Math.Max(40, area.Width * R(0.45, 0.70));
+                double step = Math.Min(Math.Abs(dx), maxSpan);
+                int sign = dx > 0 ? 1 : -1;
+                double cy = area.Y + area.Height * R(0.35, 0.65);
+                double margin = Math.Min(20, area.Width * 0.12);
+                double sx, ex;
+                if (sign > 0)
+                {
+                    sx = Math.Min(area.X + area.Width - margin, area.X + area.Width * R(0.65, 0.85));
+                    ex = Math.Max(area.X + margin, sx - step);
+                }
+                else
+                {
+                    sx = Math.Max(area.X + margin, area.X + area.Width * R(0.15, 0.35));
+                    ex = Math.Min(area.X + area.Width - margin, sx + step);
+                }
+                await TouchSwipeAsync(sx, cy, ex, cy + R(-10, 10), cfg).ConfigureAwait(false);
+            }
+            await Sleep(Math.Min(RR(cfg.TouchScrollPause), d.Remaining)).ConfigureAwait(false);
             box = await ElementBoxAsync(r).ConfigureAwait(false);
             stalled = Math.Abs(box.X - bx) + Math.Abs(box.Y - by) < 1 ? stalled + 1 : 0;
         }
@@ -792,12 +885,14 @@ internal sealed partial class HumanEngine
             if (!o.Force) await HitAsync(r, x, y).ConfigureAwait(false);
             if (o.Trial) return r;
             var keys = new List<string>();
-            foreach (var m in hold ?? Array.Empty<string>()) keys.Add(await ModifierAsync(m).ConfigureAwait(false));
+            bool touch = await IsTouchAsync(cfg).ConfigureAwait(false);
+            IReadOnlyList<string> toHold = touch ? Array.Empty<string>() : (hold ?? Array.Empty<string>());
+            foreach (var m in toHold) keys.Add(await ModifierAsync(m).ConfigureAwait(false));
             var held = new List<string>();
             try
             {
                 foreach (var k in keys) { held.Add(k); await _raw.KeyDownAsync(k).ConfigureAwait(false); }
-                await MoveToAsync(x, y, cfg).ConfigureAwait(false);
+                if (!touch) await MoveToAsync(x, y, cfg).ConfigureAwait(false);
             }
             finally
             {
@@ -807,8 +902,9 @@ internal sealed partial class HumanEngine
             // press on whatever is under it now (even with force). Locators re-resolve.
             if (await World.CallAsync(r.Frame, "connected", r.Id).ConfigureAwait(false) is not { ValueKind: JsonValueKind.True })
                 throw new StaleElementException();
-            if (!o.Force) await HitAsync(r, Cursor.X, Cursor.Y).ConfigureAwait(false);
-            if (action != null) await action(r, Cursor.X, Cursor.Y, cfg).ConfigureAwait(false);
+            var (ax, ay) = touch ? (x, y) : (Cursor.X, Cursor.Y);
+            if (!o.Force) await HitAsync(r, ax, ay).ConfigureAwait(false);
+            if (action != null) await action(r, ax, ay, cfg).ConfigureAwait(false);
             return r;
         }).ConfigureAwait(false);
     }
@@ -843,6 +939,105 @@ internal sealed partial class HumanEngine
         finally
         {
             for (int i = held.Count - 1; i >= 0; i--) await _raw.KeyUpAsync(held[i]).ConfigureAwait(false);
+        }
+    }
+
+    // -- touch --------------------------------------------------------------
+
+    /// <summary>Tap at viewport coordinates (x, y) via CDP touch events.</summary>
+    public Task TouchTapAsync(double x, double y, HumanConfig? cfg = null, bool isInput = false, int clickCount = 1, float? delay = null) =>
+        PressTouchAsync(x, y, cfg ?? Config, isInput, clickCount, delay);
+
+    /// <summary>Press and hold a finger at (x, y).</summary>
+    public Task TouchLongPressAsync(double x, double y, float? duration = null, HumanConfig? cfg = null)
+    {
+        var c = cfg ?? Config;
+        return PressTouchAsync(x, y, c, false, 1, duration ?? (float)RR(c.TouchLongPressDuration));
+    }
+
+    /// <summary>Send one or more realistic finger taps at (x, y) via CDP.</summary>
+    public async Task PressTouchAsync(double x, double y, HumanConfig cfg, bool isInput, int clickCount = 1,
+        float? delay = null, IReadOnlyList<string>? modifiers = null)
+    {
+        var mods = new List<string>();
+        foreach (var m in modifiers ?? Array.Empty<string>()) mods.Add(await ModifierAsync(m).ConfigureAwait(false));
+        await Sleep(RR(isInput ? cfg.TouchTapAimDelayInput : cfg.TouchTapAimDelayButton)).ConfigureAwait(false);
+        var session = await World.SessionAsync().ConfigureAwait(false);
+        var held = new List<string>();
+        try
+        {
+            foreach (var m in mods) { held.Add(m); await _raw.KeyDownAsync(m).ConfigureAwait(false); }
+            int count = Math.Max(1, clickCount);
+            for (int n = 1; n <= count; n++)
+            {
+                var (tx, ty) = n == 1 ? (x, y) : HumanTouch.TapJitter(x, y, cfg);
+                var rx = Math.Round(RR(cfg.TouchRadiusX), 1);
+                var ry = Math.Round(RR(cfg.TouchRadiusY), 1);
+                var force = Math.Round(RR(cfg.TouchForce), 2);
+                double hold = delay ?? RR(isInput ? cfg.TouchTapHoldInput : cfg.TouchTapHoldButton);
+                try
+                {
+                    await HumanTouch.DispatchTouchAsync(session, "touchStart",
+                        new[] { HumanTouch.MakeTouchPoint(tx, ty, cfg, 1, rx, ry, force) }).ConfigureAwait(false);
+                    // Subtle finger micro-drift during hold (especially on longer presses).
+                    if (hold >= 120 || HumanRandom.NextDouble() < 0.35)
+                    {
+                        await Sleep(hold * R(0.35, 0.65)).ConfigureAwait(false);
+                        var (jx, jy) = HumanTouch.TapJitter(tx, ty, cfg);
+                        await HumanTouch.DispatchTouchAsync(session, "touchMove",
+                            new[] { HumanTouch.MakeTouchPoint(jx, jy, cfg, 1, rx, ry, force) }).ConfigureAwait(false);
+                        await Sleep(hold * R(0.30, 0.55)).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await Sleep(hold).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    // Never leave the finger down, also when the page stopped answering.
+                    await HumanTouch.DispatchTouchAsync(session, "touchEnd", Array.Empty<TouchPoint>()).ConfigureAwait(false);
+                }
+                if (n < count) await Sleep(RR(cfg.TouchDoubleTapGap)).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            for (int i = held.Count - 1; i >= 0; i--) await _raw.KeyUpAsync(held[i]).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Perform a human-like finger swipe from (sx, sy) to (ex, ey).</summary>
+    public async Task TouchSwipeAsync(double sx, double sy, double ex, double ey, HumanConfig? cfg = null, double? duration = null)
+    {
+        var c = cfg ?? Config;
+        var session = await World.SessionAsync().ConfigureAwait(false);
+        var rx = Math.Round(RR(c.TouchRadiusX), 1);
+        var ry = Math.Round(RR(c.TouchRadiusY), 1);
+        var force = Math.Round(RR(c.TouchForce), 2);
+        await HumanTouch.DispatchTouchAsync(session, "touchStart",
+            new[] { HumanTouch.MakeTouchPoint(sx, sy, c, 1, rx, ry, force) }).ConfigureAwait(false);
+        try
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            double clock = 0;
+            foreach (var p in HumanTouch.PlanSwipe(sx, sy, ex, ey, c, duration))
+            {
+                clock += p.Dt;
+                await Sleep(clock - sw.Elapsed.TotalMilliseconds).ConfigureAwait(false);
+                await HumanTouch.DispatchTouchAsync(session, "touchMove", new[]
+                {
+                    HumanTouch.MakeTouchPoint(p.X, p.Y, c, 1,
+                        Math.Round(Math.Max(4.0, rx + R(-0.6, 0.6)), 1),
+                        Math.Round(Math.Max(4.0, ry + R(-0.6, 0.6)), 1),
+                        Math.Round(Math.Min(1.0, Math.Max(0.1, force + R(-0.05, 0.05))), 2)),
+                }).ConfigureAwait(false);
+            }
+            await Sleep(RR(c.TouchSwipeSettleDelay)).ConfigureAwait(false);
+        }
+        finally
+        {
+            await HumanTouch.DispatchTouchAsync(session, "touchEnd", Array.Empty<TouchPoint>()).ConfigureAwait(false);
         }
     }
 }

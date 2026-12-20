@@ -15,10 +15,13 @@ internal sealed partial class HumanEngine
     private async Task ClickCoreAsync(Target t, ActOpts o, string api, int? clickCount)
     {
         int count = clickCount ?? o.ClickCount ?? 1;
-        await PointerActionAsync(api, t, o, ClickStates, null, async (r, _, _, cfg) =>
+        await PointerActionAsync(api, t, o, ClickStates, null, async (r, x, y, cfg) =>
         {
             bool isInput = await IsInputAsync(r).ConfigureAwait(false);
-            await PressMouseAsync(cfg, isInput, Btn(o), count, o.Delay, o.Modifiers).ConfigureAwait(false);
+            if (await IsTouchAsync(cfg).ConfigureAwait(false))
+                await PressTouchAsync(x, y, cfg, isInput, count, o.Delay, o.Modifiers).ConfigureAwait(false);
+            else
+                await PressMouseAsync(cfg, isInput, Btn(o), count, o.Delay, o.Modifiers).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
 
@@ -196,7 +199,11 @@ internal sealed partial class HumanEngine
         if (segs.Count == 0 || kinds.Any(k => k != "ampm" && !parts.Has(k)))
             throw Err($"{api}: Error: unsupported date/time editor layout [{string.Join(", ", kinds)}]");
         await PointerActionAsync(api, t, o.With(c => { c.Deadline = d; c.Position = null; c.Aim = new object[] { "segment", segs[0] }; }),
-            InputStates, true, (_, _, _, c) => PressMouseAsync(c, true)).ConfigureAwait(false);
+            InputStates, true, async (_, x, y, c) =>
+            {
+                if (await IsTouchAsync(c).ConfigureAwait(false)) await PressTouchAsync(x, y, c, true).ConfigureAwait(false);
+                else await PressMouseAsync(c, true).ConfigureAwait(false);
+            }).ConfigureAwait(false);
         await Sleep(R(80, 200)).ConfigureAwait(false);
         var current = Fields.ParseDateTime(inputType, await ValueAsync(r).ConfigureAwait(false) ?? "");
         for (int i = 0; i < segs.Count; i++)
@@ -248,7 +255,11 @@ internal sealed partial class HumanEngine
         double frac = span <= 0 ? 0.5 : Math.Min(1, Math.Max(0, (want - min) / span));
         if (rtl && !vertical) frac = 1 - frac;
         await PointerActionAsync(api, t, o.With(c => { c.Deadline = d; c.Position = null; c.Aim = new object[] { "fraction", frac, vertical }; }),
-            InputStates, false, (_, _, _, c) => PressMouseAsync(c, false)).ConfigureAwait(false);
+            InputStates, false, async (_, x, y, c) =>
+            {
+                if (await IsTouchAsync(c).ConfigureAwait(false)) await PressTouchAsync(x, y, c, false).ConfigureAwait(false);
+                else await PressMouseAsync(c, false).ConfigureAwait(false);
+            }).ConfigureAwait(false);
         async Task<double> Read() => double.Parse(await ValueAsync(r).ConfigureAwait(false) ?? "0", System.Globalization.CultureInfo.InvariantCulture);
         for (int k = 0; k < 400; k++)
         {
@@ -453,9 +464,16 @@ internal sealed partial class HumanEngine
                 var box = await ScrollIntoViewAsync(option, cfg, d).ConfigureAwait(false);
                 var (x, y) = PointIn(box, null, false, cfg);
                 await HitAsync(option, x, y).ConfigureAwait(false);
-                await MoveToAsync(x, y, cfg).ConfigureAwait(false);
-                await HitAsync(option, Cursor.X, Cursor.Y).ConfigureAwait(false);
-                await PressMouseAsync(cfg, false, MouseButton.Left, 1, null, mods).ConfigureAwait(false);
+                if (await IsTouchAsync(cfg).ConfigureAwait(false))
+                {
+                    await PressTouchAsync(x, y, cfg, false, 1, null, mods).ConfigureAwait(false);
+                }
+                else
+                {
+                    await MoveToAsync(x, y, cfg).ConfigureAwait(false);
+                    await HitAsync(option, Cursor.X, Cursor.Y).ConfigureAwait(false);
+                    await PressMouseAsync(cfg, false, MouseButton.Left, 1, null, mods).ConfigureAwait(false);
+                }
             }).ConfigureAwait(false);
             first = false;
             await Sleep(R(120, 300)).ConfigureAwait(false);
@@ -468,7 +486,26 @@ internal sealed partial class HumanEngine
     private async Task DragCoreAsync(Target source, Target dest, ActOpts o, string api)
     {
         var sub = new ActOpts { Deadline = DeadlineFor(source, o), Force = o.Force, HumanConfig = o.HumanConfig, Position = o.SourcePosition, Trial = o.Trial };
-        await IdleAsync(CallCfg(o.HumanConfig)).ConfigureAwait(false);
+        var dragCfg = CallCfg(o.HumanConfig);
+        await IdleAsync(dragCfg).ConfigureAwait(false);
+        if (await IsTouchAsync(dragCfg).ConfigureAwait(false))
+        {
+            // Touch: no cursor and no button; capture both points, then one finger swipe.
+            double sx = 0, sy = 0, ex = 0, ey = 0;
+            await PointerActionAsync(api, source, sub, HoverStates, false,
+                (_, x, y, _) => { sx = x; sy = y; return Task.CompletedTask; }).ConfigureAwait(false);
+            if (o.Trial)
+            {
+                await PointerActionAsync(api, dest, sub.With(c => { c.Position = o.TargetPosition; c.Nested = true; }),
+                    HoverStates, false).ConfigureAwait(false);
+                return;
+            }
+            await PointerActionAsync(api, dest, sub.With(c => { c.Position = o.TargetPosition; c.Force = true; c.Nested = true; }),
+                HoverStates, false, (_, x, y, _) => { ex = x; ey = y; return Task.CompletedTask; }).ConfigureAwait(false);
+            await Sleep(R(80, 160)).ConfigureAwait(false);
+            await TouchSwipeAsync(sx, sy, ex, ey, dragCfg).ConfigureAwait(false);
+            return;
+        }
         await HoverAsync(source, sub, api).ConfigureAwait(false);
         if (o.Trial)
         {
