@@ -189,7 +189,7 @@ class HumanConfig:
     touch_long_press_duration: Range = (550, 850)
     touch_swipe_duration_base: float = 180
     touch_swipe_duration_per_bit: float = 55
-    touch_swipe_spread: float = 0.25
+    touch_swipe_spread: float = 0.6
     touch_swipe_wobble_max: float = 3.0
     touch_swipe_settle_delay: Range = (30, 80)
     touch_scroll_pause: Range = (140, 350)

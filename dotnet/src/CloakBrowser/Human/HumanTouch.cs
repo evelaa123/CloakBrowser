@@ -65,7 +65,7 @@ public static class HumanTouch
         var n = (int)Math.Max(3, Math.Min(120, Math.Round(total / HumanMouse.FrameMs, MidpointRounding.AwayFromZero)));
         var start = new Point(sx, sy);
         var end = new Point(ex, ey);
-        var (cp1, cp2) = HumanMouse.RandomControlPoints(start, end, 0.08);
+        var (cp1, cp2) = HumanMouse.RandomControlPoints(start, end, 0.15);
         var curve = HumanMouse.ProgressCurve(HumanRandom.Rand(SwipePeakLo, SwipePeakHi));
         var ux = (ex - sx) / dist;
         var uy = (ey - sy) / dist;

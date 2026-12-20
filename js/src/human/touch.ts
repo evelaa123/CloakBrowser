@@ -69,7 +69,7 @@ export function planSwipe(
   const n = Math.trunc(Math.max(3, Math.min(120, Math.round(total / FRAME_MS))));
   const start: Point = { x: sx, y: sy };
   const end: Point = { x: ex, y: ey };
-  const [cp1, cp2] = randomControlPoints(start, end, 0.08);
+  const [cp1, cp2] = randomControlPoints(start, end, 0.15);
   const curve = progressCurve(rand(SWIPE_PEAK[0], SWIPE_PEAK[1]));
   const ux = (ex - sx) / dist;
   const uy = (ey - sy) / dist;

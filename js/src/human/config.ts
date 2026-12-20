@@ -197,7 +197,7 @@ const DEFAULT_CONFIG: HumanConfig = {
   touch_long_press_duration: [550, 850],
   touch_swipe_duration_base: 180,
   touch_swipe_duration_per_bit: 55,
-  touch_swipe_spread: 0.25,
+  touch_swipe_spread: 0.6,
   touch_swipe_wobble_max: 3.0,
   touch_swipe_settle_delay: [30, 80],
   touch_scroll_pause: [140, 350],

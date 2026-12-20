@@ -118,7 +118,7 @@ public sealed class HumanConfig
     public Range TouchLongPressDuration { get; set; } = (550, 850);
     public double TouchSwipeDurationBase { get; set; } = 180;
     public double TouchSwipeDurationPerBit { get; set; } = 55;
-    public double TouchSwipeSpread { get; set; } = 0.25;
+    public double TouchSwipeSpread { get; set; } = 0.6;
     public double TouchSwipeWobbleMax { get; set; } = 3.0;
     public Range TouchSwipeSettleDelay { get; set; } = (30, 80);
     public Range TouchScrollPause { get; set; } = (140, 350);

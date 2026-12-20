@@ -67,7 +67,7 @@ def plan_swipe(
     total = duration if duration is not None else swipe_duration(dist, cfg)
     n = int(max(3, min(120, round(total / FRAME_MS))))
     start, end = Point(sx, sy), Point(ex, ey)
-    cp1, cp2 = _random_control_points(start, end, 0.08)
+    cp1, cp2 = _random_control_points(start, end, 0.15)
     curve = _progress_curve(rand(*_SWIPE_PEAK))
     ux, uy = (ex - sx) / dist, (ey - sy) / dist
     amp = min(cfg.touch_swipe_wobble_max, dist * 0.015) * rand(-1, 1)
