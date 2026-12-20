@@ -19,6 +19,7 @@ import { errors } from 'playwright-core';
 import { type HumanConfig, mergeConfig, rand, randLog, randRange, randIntRange, sleep } from './config.js';
 import { NEARBY_KEYS, keyGap, keyHold, Typist, type TypistKeys } from './keyboard.js';
 import { clickTarget, planMove } from './mouse.js';
+import { dispatchTouch, makeTouchPoint, planSwipe, tapJitter } from './touch.js';
 import * as fields from './fields.js';
 import { DEBUG, HELPERS, PageStalled, StaleElement, Worlds, bounded, boundedCalls, intersect, type Rect } from './world.js';
 
@@ -136,6 +137,8 @@ export class Human {
   /** Date.now() until which the browser joins typed letters into one type-ahead search. */
   private typeAheadUntil = 0;
   private _platform: string | null = null;
+  /** Cached persona check for input_mode 'auto' (null = not read yet). */
+  _isTouch: boolean | null = null;
   private handleIds = new Map<string, [Frame, number, number]>();
 
   readonly raw: RawInput;
@@ -171,6 +174,18 @@ export class Human {
   }
 
   async isMac(): Promise<boolean> { return (await this.platform()).toLowerCase().startsWith('mac'); }
+
+  /** Whether input should use CDP touch events instead of mouse events. */
+  async isTouch(cfg?: HumanConfig): Promise<boolean> {
+    const mode = (cfg ?? this.cfg).input_mode;
+    if (mode === 'touch') return true;
+    if (mode === 'mouse') return false;
+    if (this._isTouch === null) {
+      try { this._isTouch = !!(await this.worlds.call(this.page.mainFrame(), 'isTouch')); }
+      catch (e) { if (e instanceof PageStalled) throw e; this._isTouch = false; }
+    }
+    return this._isTouch;
+  }
   async selectAllKey(): Promise<string> { return (await this.isMac()) ? 'Meta+a' : 'Control+a'; }
 
   private async modifier(key: string): Promise<string> {
@@ -181,6 +196,7 @@ export class Human {
   // -- cursor -------------------------------------------------------------
 
   async ensureCursor(cfg?: HumanConfig): Promise<void> {
+    if (await this.isTouch(cfg)) return;
     if (!this.cursor.initialized) {
       const c = cfg ?? this.cfg;
       this.cursor.x = Math.round(rand(c.initial_cursor_x[0], c.initial_cursor_x[1]));
@@ -208,6 +224,10 @@ export class Human {
 
   async idle(cfg: HumanConfig): Promise<void> {
     if (!cfg.idle_between_actions) return;
+    if (await this.isTouch(cfg)) {
+      await sleepMs(rand(cfg.idle_between_duration[0], cfg.idle_between_duration[1]) * 1000);
+      return;
+    }
     await this.ensureCursor(cfg);
     const end = Date.now() + rand(cfg.idle_between_duration[0], cfg.idle_between_duration[1]) * 1000;
     let x = this.cursor.x, y = this.cursor.y;
@@ -380,6 +400,7 @@ export class Human {
    * the main document, inside `scroll_target_zone` when the page can still
    * scroll that way). Returns the final box. */
   async scrollIntoView(r: Resolved, cfg: HumanConfig, deadline: Deadline): Promise<Box> {
+    if (await this.isTouch(cfg)) return this.touchScrollIntoView(r, cfg, deadline);
     let box = await this.elementBox(r);
     const vp = await this.worlds.viewport();
     let stalled = 0, rounds = 0, overshot = false;
@@ -601,11 +622,12 @@ export class Human {
       if (!force) await this.hit(r, x, y);
       if (trial) return r;
       const keys: string[] = [];
-      for (const m of hold ?? []) keys.push(await this.modifier(m));
+      const touch = await this.isTouch(cfg);
+      for (const m of touch ? [] : (hold ?? [])) keys.push(await this.modifier(m));
       const held: string[] = [];
       try {
         for (const k of keys) { held.push(k); await this.raw.keyDown(k); }
-        await this.moveTo(x, y, cfg);
+        if (!touch) await this.moveTo(x, y, cfg);
       } finally {
         for (const k of held.reverse()) await this.raw.keyUp(k);
       }
@@ -613,8 +635,9 @@ export class Human {
       // never press on whatever is under it now (even with force). Locators
       // re-resolve and run the whole move again.
       if (!(await this.worlds.call(r.frame, 'connected', r.id))) throw new StaleElement();
-      if (!force) await this.hit(r, this.cursor.x, this.cursor.y);
-      if (action) await action(r, this.cursor.x, this.cursor.y, cfg);
+      const [ax, ay] = touch ? [x, y] : [this.cursor.x, this.cursor.y];
+      if (!force) await this.hit(r, ax, ay);
+      if (action) await action(r, ax, ay, cfg);
       return r;
     };
     return this.retry(api, target, deadline, attempt);
@@ -645,14 +668,153 @@ export class Human {
     }
   }
 
+  // -- touch --------------------------------------------------------------
+
+  /** Tap at viewport coordinates (x, y) via CDP touch events. */
+  async touchTap(x: number, y: number, cfg?: HumanConfig, isInput = false, clickCount = 1, delay?: number): Promise<void> {
+    await this.pressTouch(x, y, cfg ?? this.cfg, isInput, clickCount, delay);
+  }
+
+  /** Press and hold a finger at (x, y). */
+  async touchLongPress(x: number, y: number, duration?: number, cfg?: HumanConfig): Promise<void> {
+    const c = cfg ?? this.cfg;
+    const hold = duration ?? randRange(c.touch_long_press_duration);
+    await this.pressTouch(x, y, c, false, 1, hold);
+  }
+
+  /** Send one or more realistic finger taps at (x, y) via CDP. */
+  async pressTouch(x: number, y: number, cfg: HumanConfig, isInput: boolean, clickCount = 1, delay?: number,
+                   modifiers?: string[]): Promise<void> {
+    const mods: string[] = [];
+    for (const m of modifiers ?? []) mods.push(await this.modifier(m));
+    await sleepMs(randRange(isInput ? cfg.touch_tap_aim_delay_input : cfg.touch_tap_aim_delay_button));
+    const session: CDPSession = await this.worlds.session();
+    const held: string[] = [];
+    try {
+      for (const m of mods) { held.push(m); await this.raw.keyDown(m); }
+      const count = Math.max(1, Math.trunc(clickCount));
+      for (let n = 1; n <= count; n++) {
+        const [tx, ty] = n === 1 ? [x, y] : tapJitter(x, y, cfg);
+        const rx = Math.round(randRange(cfg.touch_radius_x) * 10) / 10;
+        const ry = Math.round(randRange(cfg.touch_radius_y) * 10) / 10;
+        const force = Math.round(randRange(cfg.touch_force) * 100) / 100;
+        const hold = delay ?? randRange(isInput ? cfg.touch_tap_hold_input : cfg.touch_tap_hold_button);
+        try {
+          await dispatchTouch(session, 'touchStart', [makeTouchPoint(tx, ty, cfg, 1, { radiusX: rx, radiusY: ry, force })]);
+          // Subtle finger micro-drift during hold (especially on longer presses).
+          if (hold >= 120 || Math.random() < 0.35) {
+            await sleepMs(hold * rand(0.35, 0.65));
+            const [jx, jy] = tapJitter(tx, ty, cfg);
+            await dispatchTouch(session, 'touchMove', [makeTouchPoint(jx, jy, cfg, 1, { radiusX: rx, radiusY: ry, force })]);
+            await sleepMs(hold * rand(0.30, 0.55));
+          } else {
+            await sleepMs(hold);
+          }
+        } finally {
+          // Never leave the finger down, also when the page stopped answering.
+          await dispatchTouch(session, 'touchEnd', []);
+        }
+        if (n < count) await sleepMs(randRange(cfg.touch_double_tap_gap));
+      }
+    } finally {
+      for (const m of held.reverse()) await this.raw.keyUp(m);
+    }
+  }
+
+  /** Perform a human-like finger swipe from (sx, sy) to (ex, ey). */
+  async touchSwipe(sx: number, sy: number, ex: number, ey: number, cfg?: HumanConfig, duration?: number): Promise<void> {
+    const c = cfg ?? this.cfg;
+    const session: CDPSession = await this.worlds.session();
+    const rx = Math.round(randRange(c.touch_radius_x) * 10) / 10;
+    const ry = Math.round(randRange(c.touch_radius_y) * 10) / 10;
+    const force = Math.round(randRange(c.touch_force) * 100) / 100;
+    await dispatchTouch(session, 'touchStart', [makeTouchPoint(sx, sy, c, 1, { radiusX: rx, radiusY: ry, force })]);
+    try {
+      let clock = performance.now();
+      for (const [px, py, dt] of planSwipe(sx, sy, ex, ey, c, duration)) {
+        clock += dt;
+        await sleepMs(clock - performance.now());
+        await dispatchTouch(session, 'touchMove', [makeTouchPoint(px, py, c, 1, {
+          radiusX: Math.round(Math.max(4.0, rx + rand(-0.6, 0.6)) * 10) / 10,
+          radiusY: Math.round(Math.max(4.0, ry + rand(-0.6, 0.6)) * 10) / 10,
+          force: Math.round(Math.min(1.0, Math.max(0.1, force + rand(-0.05, 0.05))) * 100) / 100,
+        })]);
+      }
+      await sleepMs(randRange(c.touch_swipe_settle_delay));
+    } finally {
+      await dispatchTouch(session, 'touchEnd', []);
+    }
+  }
+
+  /** Swipe-scroll until the element sits inside its visible clip. */
+  private async touchScrollIntoView(r: Resolved, cfg: HumanConfig, deadline: Deadline): Promise<Box> {
+    let box = await this.elementBox(r);
+    const vp = await this.worlds.viewport();
+    let stalled = 0, rounds = 0, overshot = false;
+    while (stalled < 2 && rounds < 40 && !deadline.expired()) {
+      const [dx, dy] = await this.neededScroll(r, box, vp, cfg);
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) break;
+      rounds++;
+      const area = box.clip.width > 4 && box.clip.height > 4 ? box.clip : { x: 0, y: 0, width: vp.width, height: vp.height };
+      const before = [box.x, box.y];
+      if (Math.abs(dy) >= 1) {
+        // Swiping the finger UP scrolls the content DOWN (dy > 0).
+        const maxSpan = Math.max(40, area.height * rand(0.45, 0.70));
+        const step = Math.min(Math.abs(dy), maxSpan);
+        const sign = dy > 0 ? 1 : -1;
+        const cx = area.x + area.width * rand(0.35, 0.65);
+        const margin = Math.min(30, area.height * 0.12);
+        let sy: number, ey: number;
+        if (sign > 0) {
+          sy = Math.min(area.y + area.height - margin, area.y + area.height * rand(0.65, 0.85));
+          ey = Math.max(area.y + margin, sy - step);
+        } else {
+          sy = Math.max(area.y + margin, area.y + area.height * rand(0.15, 0.35));
+          ey = Math.min(area.y + area.height - margin, sy + step);
+        }
+        await this.touchSwipe(cx, sy, cx + rand(-12, 12), ey, cfg);
+        if (!overshot && Math.abs(dy) <= maxSpan && Math.random() < cfg.touch_scroll_overshoot_chance && !deadline.expired()) {
+          overshot = true;
+          const over = Math.min(randRange(cfg.touch_scroll_overshoot_px), maxSpan * 0.5);
+          await sleepMs(Math.min(randRange(cfg.touch_scroll_pause), deadline.remaining()));
+          // Small corrective swipe back.
+          const ry = area.y + area.height * rand(0.40, 0.60);
+          await this.touchSwipe(cx, ry, cx + rand(-8, 8), ry + over * sign, cfg);
+        }
+      }
+      if (Math.abs(dx) >= 1 && !deadline.expired()) {
+        const maxSpan = Math.max(40, area.width * rand(0.45, 0.70));
+        const step = Math.min(Math.abs(dx), maxSpan);
+        const sign = dx > 0 ? 1 : -1;
+        const cy = area.y + area.height * rand(0.35, 0.65);
+        const margin = Math.min(20, area.width * 0.12);
+        let sx: number, ex: number;
+        if (sign > 0) {
+          sx = Math.min(area.x + area.width - margin, area.x + area.width * rand(0.65, 0.85));
+          ex = Math.max(area.x + margin, sx - step);
+        } else {
+          sx = Math.max(area.x + margin, area.x + area.width * rand(0.15, 0.35));
+          ex = Math.min(area.x + area.width - margin, sx + step);
+        }
+        await this.touchSwipe(sx, cy, ex, cy + rand(-10, 10), cfg);
+      }
+      await sleepMs(Math.min(randRange(cfg.touch_scroll_pause), deadline.remaining()));
+      box = await this.elementBox(r);
+      const moved = Math.abs(box.x - before[0]) + Math.abs(box.y - before[1]);
+      stalled = moved < 1 ? stalled + 1 : 0;
+    }
+    return box;
+  }
+
   // -- public actions -----------------------------------------------------
 
   async click(target: Target, opts: Opts, api = 'click', clickCount?: number): Promise<void> {
     const count = clickCount ?? Math.trunc(opts.clickCount || 1);
-    await this.pointerAction(api, target, opts, CLICK_STATES, null, async (r, _x, _y, cfg) => {
+    await this.pointerAction(api, target, opts, CLICK_STATES, null, async (r, x, y, cfg) => {
       const info = await this.worlds.call(r.frame, 'info', r.id);
       const isInput = info.tag === 'input' || info.tag === 'textarea' || info.editable;
-      await this.pressMouse(cfg, isInput, opts.button || 'left', count, opts.delay, opts.modifiers);
+      if (await this.isTouch(cfg)) await this.pressTouch(x, y, cfg, isInput, count, opts.delay, opts.modifiers);
+      else await this.pressMouse(cfg, isInput, opts.button || 'left', count, opts.delay, opts.modifiers);
     });
   }
 
@@ -809,7 +971,10 @@ export class Human {
       throw err(`${api}: Error: unsupported date/time editor layout ${JSON.stringify(kinds)}`);
     }
     await this.pointerAction(api, target, { ...opts, _deadline: deadline, position: null, _aim: ['segment', segs[0]] },
-      INPUT_STATES, true, (_rr, _x, _y, c) => this.pressMouse(c, true));
+      INPUT_STATES, true, async (_rr, x, y, c) => {
+        if (await this.isTouch(c)) await this.pressTouch(x, y, c, true);
+        else await this.pressMouse(c, true);
+      });
     await sleepMs(rand(80, 200));
     const current = fields.datetimeParts(inputType, (await this.worlds.call(r.frame, 'value', r.id)) || '');
     for (let i = 0; i < segs.length; i++) {
@@ -853,7 +1018,10 @@ export class Human {
     let frac = span <= 0 ? 0.5 : Math.min(1, Math.max(0, (want - info.min) / span));
     if (info.rtl && !info.vertical) frac = 1 - frac;
     await this.pointerAction(api, target, { ...opts, _deadline: deadline, position: null, _aim: ['fraction', frac, info.vertical] },
-      INPUT_STATES, false, (_rr, _x, _y, c) => this.pressMouse(c, false));
+      INPUT_STATES, false, async (_rr, x, y, c) => {
+        if (await this.isTouch(c)) await this.pressTouch(x, y, c, false);
+        else await this.pressMouse(c, false);
+      });
     const read = async () => Number(await this.worlds.call(r.frame, 'value', r.id));
     for (let k = 0; k < 400; k++) {
       const cur = await read();
@@ -1033,9 +1201,13 @@ export class Human {
       const box = await this.scrollIntoView(r, cfg, deadline);
       const [x, y] = this.point(box, null, false, cfg);
       await this.hit(r, x, y);
-      await this.moveTo(x, y, cfg);
-      await this.hit(r, this.cursor.x, this.cursor.y);
-      await this.pressMouse(cfg, false, 'left', 1, undefined, modifiers);
+      const touch = await this.isTouch(cfg);
+      if (!touch) {
+        await this.moveTo(x, y, cfg);
+        await this.hit(r, this.cursor.x, this.cursor.y);
+      }
+      if (touch) await this.pressTouch(x, y, cfg, false, 1, undefined, modifiers);
+      else await this.pressMouse(cfg, false, 'left', 1, undefined, modifiers);
     });
   }
 
@@ -1044,7 +1216,21 @@ export class Human {
       _deadline: this.deadline(source, opts), force: opts.force, human_config: opts.human_config,
       position: opts.sourcePosition, trial: opts.trial,
     };
-    await this.idle(this.callCfg(opts.human_config));
+    const cfg = this.callCfg(opts.human_config);
+    await this.idle(cfg);
+    if (await this.isTouch(cfg)) {
+      const src = { x: 0, y: 0 }, dst = { x: 0, y: 0 };
+      await this.pointerAction(api, source, sub, HOVER_STATES, false, async (_r, x, y) => { src.x = x; src.y = y; });
+      if (opts.trial) {
+        await this.pointerAction(api, dest, { ...sub, position: opts.targetPosition, _nested: true }, HOVER_STATES, false);
+        return;
+      }
+      await this.pointerAction(api, dest, { ...sub, position: opts.targetPosition, force: true, _nested: true },
+        HOVER_STATES, false, async (_r, x, y) => { dst.x = x; dst.y = y; });
+      await sleepMs(rand(80, 160));
+      await this.touchSwipe(src.x, src.y, dst.x, dst.y, cfg);
+      return;
+    }
     await this.hover(source, sub, api);
     if (opts.trial) {
       await this.hover(dest, { ...sub, position: opts.targetPosition, _nested: true }, api);

@@ -88,7 +88,7 @@ const PEAK: [number, number] = [0.22, 0.38]; // where the speed peaks (fraction 
 
 /** Smooth 0->1 distance curve whose speed peaks at `peak` of the time
  * (a time-warped minimum-jerk profile: fast early, long slow tail). */
-function progressCurve(peak: number): (t: number) => number {
+export function progressCurve(peak: number): (t: number) => number {
   const k = Math.log(0.5) / Math.log(peak); // u = t**k puts the mid point at peak
   return (t: number) => {
     const u = Math.pow(t, k);

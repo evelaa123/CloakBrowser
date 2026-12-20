@@ -203,6 +203,7 @@ const H = {
     return false;
   },
   platform() { return navigator.platform || ''; },
+  isTouch() { return navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches; },
   rangeInfo(id) {
     const e = I.retarget(get(id), 'follow-label') || get(id);
     const n = (v, d) => { const x = parseFloat(v); return Number.isFinite(x) ? x : d; };

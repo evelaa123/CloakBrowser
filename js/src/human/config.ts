@@ -65,7 +65,30 @@ export interface HumanConfig {
   // Idle micro-movements between actions (opt-in, adds latency)
   idle_between_actions: boolean;
   idle_between_duration: [number, number];
+
+  // Touch (mobile / Android personas)
+  input_mode: InputMode;
+  touch_radius_x: [number, number];
+  touch_radius_y: [number, number];
+  touch_force: [number, number];
+  touch_tap_hold_input: [number, number];
+  touch_tap_hold_button: [number, number];
+  touch_tap_aim_delay_input: [number, number];
+  touch_tap_aim_delay_button: [number, number];
+  touch_tap_jitter_px: number;
+  touch_double_tap_gap: [number, number];
+  touch_long_press_duration: [number, number];
+  touch_swipe_duration_base: number;
+  touch_swipe_duration_per_bit: number;
+  touch_swipe_spread: number;
+  touch_swipe_wobble_max: number;
+  touch_swipe_settle_delay: [number, number];
+  touch_scroll_pause: [number, number];
+  touch_scroll_overshoot_chance: number;
+  touch_scroll_overshoot_px: [number, number];
 }
+
+export type InputMode = 'auto' | 'mouse' | 'touch';
 
 export type HumanPreset = 'default' | 'careful';
 
@@ -157,6 +180,29 @@ const DEFAULT_CONFIG: HumanConfig = {
   // Idle micro-movements between actions (off by default)
   idle_between_actions: false,
   idle_between_duration: [0.3, 0.8],
+
+  // Touch (mobile / Android personas). 'auto' enables touch when the persona
+  // reports pointer: coarse and maxTouchPoints > 0; 'mouse' or 'touch' forces
+  // the input mode. Values mirror cloakbrowser/human/config.py.
+  input_mode: 'auto',
+  touch_radius_x: [10.0, 16.0],
+  touch_radius_y: [10.0, 16.0],
+  touch_force: [0.45, 0.85],
+  touch_tap_hold_input: [45, 110],
+  touch_tap_hold_button: [55, 130],
+  touch_tap_aim_delay_input: [70, 160],
+  touch_tap_aim_delay_button: [90, 220],
+  touch_tap_jitter_px: 1.5,
+  touch_double_tap_gap: [80, 180],
+  touch_long_press_duration: [550, 850],
+  touch_swipe_duration_base: 180,
+  touch_swipe_duration_per_bit: 55,
+  touch_swipe_spread: 0.25,
+  touch_swipe_wobble_max: 3.0,
+  touch_swipe_settle_delay: [30, 80],
+  touch_scroll_pause: [140, 350],
+  touch_scroll_overshoot_chance: 0.12,
+  touch_scroll_overshoot_px: [30, 90],
 };
 
 // ---------------------------------------------------------------------------
